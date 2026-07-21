@@ -154,6 +154,33 @@
   .ink-swatch:hover{ transform:scale(1.1); }
   .ink-swatch.on{ border-color:var(--brass); box-shadow:0 0 6px var(--brass-dim); }
 
+  .fill-check{
+    display:flex; align-items:center; gap:8px;
+    font-family:'JetBrains Mono',monospace; font-size:10.5px;
+    color:var(--text-dim); cursor:pointer; user-select:none;
+    line-height:1.4;
+  }
+  .fill-check input[type="checkbox"]{
+    width:14px; height:14px; flex:0 0 auto;
+    accent-color:var(--brass); cursor:pointer;
+  }
+
+  .toast{
+    position:absolute; left:50%; bottom:26px; transform:translateX(-50%) translateY(8px);
+    background:var(--glass-bg-strong);
+    border:1px solid var(--glass-border);
+    backdrop-filter: blur(16px) saturate(160%);
+    -webkit-backdrop-filter: blur(16px) saturate(160%);
+    color:var(--text);
+    font-family:'JetBrains Mono',monospace;
+    font-size:12px; letter-spacing:0.03em;
+    padding:9px 16px; border-radius:9px;
+    opacity:0; pointer-events:none;
+    transition:opacity .2s ease, transform .2s ease;
+    z-index:10; white-space:nowrap;
+  }
+  .toast.show{ opacity:1; transform:translateX(-50%) translateY(0); }
+
   .divider{ height:1px; background:var(--glass-border); margin:16px 2px; }
 
   .row-btn{
@@ -235,6 +262,13 @@
         <button class="mini-btn" id="lockBtn">Radius: unlocked</button>
         <button class="mini-btn" id="newCenterBtn">Place new center</button>
       </div>
+      <button class="tool" data-tool="fill">Fill</button>
+      <div class="compass-panel hidden" id="fillPanel">
+        <label class="fill-check">
+          <input type="checkbox" id="unfillToggle" checked>
+          <span>Unfill when an area is already filled</span>
+        </label>
+      </div>
       <button class="tool" data-tool="pencil">Pencil</button>
       <button class="tool" data-tool="pen">Pen</button>
     </div>
@@ -273,6 +307,7 @@
 
   <main class="canvas-wrap" id="canvasWrap">
     <canvas id="canvas"></canvas>
+    <div class="toast" id="toast"></div>
   </main>
 </div>
 
@@ -294,7 +329,8 @@
     compassLocked: false,
     lineDashed: false,
     lineExpandEnabled: true,
-    extPx: 70
+    extPx: 70,
+    unfillOnClick: true
   };
 
   let history = [[]];   // array of shape-arrays (snapshots)
@@ -551,6 +587,9 @@
           compassDrag = { mode:'radius' };
         }
       }
+    } else if(state.tool === 'fill'){
+      doFillAt(world);
+      drawing = false; // single click action, not a drag
     }
   });
 
@@ -703,64 +742,74 @@
     requestAnimationFrame(render);
   }
 
-  function drawShape(s){
-    ctx.save();
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = s.width / state.scale;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+  function drawShape(s, c, sc){
+    c = c || ctx;
+    sc = sc || state.scale;
+    if(s.tool === 'fill'){
+      // Vùng đã fill: vẽ bitmap đen đã raster hoá, không cần stroke style
+      c.save();
+      c.imageSmoothingEnabled = false;
+      c.drawImage(s.canvas, s.x, s.y, s.w, s.h);
+      c.restore();
+      return;
+    }
+    c.save();
+    c.strokeStyle = s.color;
+    c.lineWidth = s.width / sc;
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
     if(s.tool === 'pencil' || s.tool === 'pen'){
       const pts = s.points;
       if(pts.length === 1){
-        ctx.beginPath();
-        ctx.arc(pts[0].x, pts[0].y, ctx.lineWidth/2, 0, Math.PI*2);
-        ctx.fillStyle = s.color; ctx.fill();
+        c.beginPath();
+        c.arc(pts[0].x, pts[0].y, c.lineWidth/2, 0, Math.PI*2);
+        c.fillStyle = s.color; c.fill();
       } else {
-        ctx.beginPath();
-        ctx.moveTo(pts[0].x, pts[0].y);
-        for(let i=1;i<pts.length;i++) ctx.lineTo(pts[i].x, pts[i].y);
-        ctx.stroke();
+        c.beginPath();
+        c.moveTo(pts[0].x, pts[0].y);
+        for(let i=1;i<pts.length;i++) c.lineTo(pts[i].x, pts[i].y);
+        c.stroke();
       }
     } else if(s.tool === 'line'){
-      if(s.dashed) ctx.setLineDash([8/state.scale, 6/state.scale]);
-      ctx.beginPath();
-      ctx.moveTo(s.p0.x, s.p0.y);
-      ctx.lineTo(s.p1.x, s.p1.y);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if(s.dashed) c.setLineDash([8/sc, 6/sc]);
+      c.beginPath();
+      c.moveTo(s.p0.x, s.p0.y);
+      c.lineTo(s.p1.x, s.p1.y);
+      c.stroke();
+      c.setLineDash([]);
 
       if(state.lineExpandEnabled && state.extPx > 0){
         const dx = s.p1.x - s.p0.x, dy = s.p1.y - s.p0.y;
         const segLen = Math.hypot(dx, dy);
         if(segLen > 1e-6){
           const ux = dx/segLen, uy = dy/segLen;
-          const ext = state.extPx / state.scale;
-          ctx.save();
-          ctx.strokeStyle = inkColors().pencil; // luôn dùng mực bút chì, bất kể line vẽ bằng pen hay pencil
-          ctx.lineWidth = 1.2 / state.scale;
-          ctx.setLineDash([5/state.scale, 4/state.scale]);
-          ctx.beginPath();
-          ctx.moveTo(s.p0.x, s.p0.y);
-          ctx.lineTo(s.p0.x - ux*ext, s.p0.y - uy*ext);
-          ctx.moveTo(s.p1.x, s.p1.y);
-          ctx.lineTo(s.p1.x + ux*ext, s.p1.y + uy*ext);
-          ctx.stroke();
-          ctx.restore();
+          const ext = state.extPx / sc;
+          c.save();
+          c.strokeStyle = inkColors().pencil; // luôn dùng mực bút chì, bất kể line vẽ bằng pen hay pencil
+          c.lineWidth = 1.2 / sc;
+          c.setLineDash([5/sc, 4/sc]);
+          c.beginPath();
+          c.moveTo(s.p0.x, s.p0.y);
+          c.lineTo(s.p0.x - ux*ext, s.p0.y - uy*ext);
+          c.moveTo(s.p1.x, s.p1.y);
+          c.lineTo(s.p1.x + ux*ext, s.p1.y + uy*ext);
+          c.stroke();
+          c.restore();
         }
       }
     } else if(s.tool === 'arc'){
-      if(s.dashed) ctx.setLineDash([8/state.scale, 6/state.scale]);
-      ctx.beginPath();
-      ctx.arc(s.center.x, s.center.y, s.radius, s.startAngle, s.startAngle + s.sweep, s.sweep < 0);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if(s.dashed) c.setLineDash([8/sc, 6/sc]);
+      c.beginPath();
+      c.arc(s.center.x, s.center.y, s.radius, s.startAngle, s.startAngle + s.sweep, s.sweep < 0);
+      c.stroke();
+      c.setLineDash([]);
     } else if(s.tool === 'point'){
-      ctx.beginPath();
-      ctx.arc(s.p.x, s.p.y, 4/state.scale, 0, Math.PI*2);
-      ctx.fillStyle = s.color;
-      ctx.fill();
+      c.beginPath();
+      c.arc(s.p.x, s.p.y, 4/sc, 0, Math.PI*2);
+      c.fillStyle = s.color;
+      c.fill();
     }
-    ctx.restore();
+    c.restore();
   }
 
   function drawCompassAid(){
@@ -811,10 +860,180 @@
     ctx.restore();
   }
 
+  // ---------- Fill (bucket) tool ----------
+  let toastTimer = null;
+  function flashMessage(msg){
+    const t = document.getElementById('toast');
+    if(!t) return;
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(()=> t.classList.remove('show'), 1600);
+  }
+
+  function computeShapesBBox(shapes){
+    let minX=Infinity, minY=Infinity, maxX=-Infinity, maxY=-Infinity;
+    function upd(x,y){ if(x<minX)minX=x; if(x>maxX)maxX=x; if(y<minY)minY=y; if(y>maxY)maxY=y; }
+    for(const s of shapes){
+      if(s.tool === 'line'){ upd(s.p0.x,s.p0.y); upd(s.p1.x,s.p1.y); }
+      else if(s.tool === 'point'){ upd(s.p.x,s.p.y); }
+      else if(s.tool === 'pencil' || s.tool === 'pen'){ for(const p of s.points) upd(p.x,p.y); }
+      else if(s.tool === 'arc'){
+        const steps = 32;
+        for(let k=0;k<=steps;k++){
+          const a = s.startAngle + s.sweep*(k/steps);
+          upd(s.center.x + s.radius*Math.cos(a), s.center.y + s.radius*Math.sin(a));
+        }
+      } else if(s.tool === 'fill'){ upd(s.x,s.y); upd(s.x+s.w, s.y+s.h); }
+    }
+    if(minX === Infinity) return null;
+    return { minX, minY, maxX, maxY };
+  }
+
+  function colorClose(a, b, tol){
+    return Math.abs(a[0]-b[0])<=tol && Math.abs(a[1]-b[1])<=tol &&
+           Math.abs(a[2]-b[2])<=tol && Math.abs(a[3]-b[3])<=tol;
+  }
+
+  function buildFillCanvas(mask, w, h){
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const cctx = c.getContext('2d');
+    const imgData = cctx.createImageData(w, h);
+    for(let i=0;i<w*h;i++){
+      imgData.data[i*4]   = 0;
+      imgData.data[i*4+1] = 0;
+      imgData.data[i*4+2] = 0;
+      imgData.data[i*4+3] = mask[i];
+    }
+    cctx.putImageData(imgData, 0, 0);
+    return c;
+  }
+
+  function findFillShapeAt(shapes, point){
+    for(let i=shapes.length-1; i>=0; i--){
+      const s = shapes[i];
+      if(s.tool !== 'fill') continue;
+      if(point.x < s.x || point.x > s.x+s.w || point.y < s.y || point.y > s.y+s.h) continue;
+      const lx = Math.floor((point.x - s.x) / s.w * s.cols);
+      const ly = Math.floor((point.y - s.y) / s.h * s.rows);
+      if(lx<0 || ly<0 || lx>=s.cols || ly>=s.rows) continue;
+      if(s.mask[ly*s.cols + lx] > 10) return i;
+    }
+    return -1;
+  }
+
+  function doFillAt(worldPoint){
+    const shapes = currentShapes();
+    const rawBbox = computeShapesBBox(shapes);
+    if(!rawBbox){ flashMessage('Chưa có nét vẽ nào để tạo vùng kín.'); return; }
+
+    const PAD = 120;
+    const bbox = {
+      minX: rawBbox.minX - PAD, minY: rawBbox.minY - PAD,
+      maxX: rawBbox.maxX + PAD, maxY: rawBbox.maxY + PAD
+    };
+    if(worldPoint.x < bbox.minX || worldPoint.x > bbox.maxX ||
+       worldPoint.y < bbox.minY || worldPoint.y > bbox.maxY){
+      flashMessage('Vị trí này nằm ngoài vùng có thể fill.');
+      return;
+    }
+
+    const worldW = bbox.maxX - bbox.minX, worldH = bbox.maxY - bbox.minY;
+    const MAX_DIM = 1400;
+    const rasterScale = Math.max(0.2, Math.min(3, MAX_DIM / Math.max(worldW, worldH)));
+    const cols = Math.max(1, Math.round(worldW * rasterScale));
+    const rows = Math.max(1, Math.round(worldH * rasterScale));
+    if(cols*rows > 3_000_000){ flashMessage('Vùng vẽ quá lớn để fill.'); return; }
+
+    const off = document.createElement('canvas');
+    off.width = cols; off.height = rows;
+    const octx = off.getContext('2d', { willReadFrequently: true });
+    octx.fillStyle = state.canvasColor === 'white' ? '#fbfaf7' : '#111214';
+    octx.fillRect(0,0,cols,rows);
+    octx.translate(-bbox.minX*rasterScale, -bbox.minY*rasterScale);
+    octx.scale(rasterScale, rasterScale);
+
+    for(const s of shapes) drawShape(s, octx, rasterScale);
+
+    const sx = Math.round((worldPoint.x - bbox.minX) * rasterScale);
+    const sy = Math.round((worldPoint.y - bbox.minY) * rasterScale);
+    if(sx<0 || sy<0 || sx>=cols || sy>=rows) return;
+
+    const imgData = octx.getImageData(0,0,cols,rows);
+    const data = imgData.data;
+    const si = (sy*cols+sx)*4;
+    const target = [data[si], data[si+1], data[si+2], data[si+3]];
+
+    const isAlreadyFilled = colorClose(target, [0,0,0,255], 10);
+    if(isAlreadyFilled){
+      if(!state.unfillOnClick) return;
+      const hitIndex = findFillShapeAt(shapes, worldPoint);
+      if(hitIndex >= 0){
+        const newShapes = shapes.slice();
+        newShapes.splice(hitIndex, 1);
+        commit(newShapes);
+      }
+      return;
+    }
+
+    const tol = 40;
+    const visited = new Uint8Array(cols*rows);
+    const maskLocal = new Uint8Array(cols*rows);
+    const stack = [[sx,sy]];
+    let touchedEdge = false;
+    let regionMinX=cols, regionMinY=rows, regionMaxX=-1, regionMaxY=-1;
+
+    while(stack.length){
+      const [x,y] = stack.pop();
+      if(x<0 || y<0 || x>=cols || y>=rows){ touchedEdge = true; continue; }
+      const i = y*cols+x;
+      if(visited[i]) continue;
+      visited[i] = 1;
+      const di = i*4;
+      if(!colorClose([data[di],data[di+1],data[di+2],data[di+3]], target, tol)) continue;
+      maskLocal[i] = 1;
+      if(x<regionMinX) regionMinX=x;
+      if(x>regionMaxX) regionMaxX=x;
+      if(y<regionMinY) regionMinY=y;
+      if(y>regionMaxY) regionMaxY=y;
+      if(x===0 || y===0 || x===cols-1 || y===rows-1) touchedEdge = true;
+      stack.push([x+1,y],[x-1,y],[x,y+1],[x,y-1]);
+    }
+
+    if(touchedEdge){
+      flashMessage('Vùng chưa khép kín — không thể fill.');
+      return;
+    }
+    if(regionMaxX < regionMinX){ return; }
+
+    const w = regionMaxX - regionMinX + 1, h = regionMaxY - regionMinY + 1;
+    const mask = new Uint8ClampedArray(w*h);
+    for(let yy=0; yy<h; yy++){
+      for(let xx=0; xx<w; xx++){
+        mask[yy*w+xx] = maskLocal[(regionMinY+yy)*cols + (regionMinX+xx)] ? 255 : 0;
+      }
+    }
+
+    const fillShape = {
+      tool: 'fill',
+      x: bbox.minX + regionMinX/rasterScale,
+      y: bbox.minY + regionMinY/rasterScale,
+      w: w/rasterScale,
+      h: h/rasterScale,
+      cols: w, rows: h,
+      mask,
+      color: '#000000',
+      canvas: buildFillCanvas(mask, w, h)
+    };
+    commit([...shapes, fillShape]);
+  }
+
   // ---------- Ribbon wiring ----------
   const toolButtons = [...document.querySelectorAll('.tool')];
   const tick = document.getElementById('tick');
   const compassPanel = document.getElementById('compassPanel');
+  const fillPanel = document.getElementById('fillPanel');
   const toolTrack = document.getElementById('toolTrack');
 
     function setTool(t){
@@ -826,6 +1045,7 @@
     
     toolButtons.forEach(b=> b.classList.toggle('active', b.dataset.tool === t));
     compassPanel.classList.toggle('hidden', t !== 'compass');
+    fillPanel.classList.toggle('hidden', t !== 'fill');
     moveTick();
     }
   function moveTick(){
@@ -896,6 +1116,12 @@
   });
   document.getElementById('newCenterBtn').addEventListener('click', ()=>{
     state.compassCenter = null;
+  });
+
+  const unfillToggle = document.getElementById('unfillToggle');
+  state.unfillOnClick = unfillToggle.checked;
+  unfillToggle.addEventListener('change', ()=>{
+    state.unfillOnClick = unfillToggle.checked;
   });
 
   document.getElementById('undoBtn').addEventListener('click', undo);
